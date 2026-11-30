@@ -62,7 +62,8 @@ public class WebSocketHandler {
         switch (command.getCommandType()) {
             case CONNECT -> connect(ctx, command);
             case MAKE_MOVE -> makeMove(ctx, (MakeMoveCommand) command);
-            default -> connections.send(ctx, new ErrorMessage("Error: that command is not available yet"));
+            case RESIGN -> resign(command);
+            case LEAVE -> leave(ctx, command);
         }
     }
 
@@ -84,5 +85,16 @@ public class WebSocketHandler {
         if (result.statusText() != null) {
             connections.broadcastToAll(gameID, new NotificationMessage(result.statusText()));
         }
+    }
+
+    private void resign(UserGameCommand command) throws ServiceException, DataAccessException {
+        String username = service.resign(command.getAuthToken(), command.getGameID());
+        connections.broadcastToAll(command.getGameID(), new NotificationMessage(username + " resigned from the game"));
+    }
+
+    private void leave(WsMessageContext ctx, UserGameCommand command) throws ServiceException, DataAccessException {
+        String username = service.leave(command.getAuthToken(), command.getGameID());
+        connections.remove(ctx);
+        connections.broadcastToAll(command.getGameID(), new NotificationMessage(username + " left the game"));
     }
 }

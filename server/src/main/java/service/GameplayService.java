@@ -34,10 +34,34 @@ public class GameplayService {
         ChessGame game = gameData.game();
         applyMove(game, move);
         endGameIfFinished(game);
-        gameDAO.updateGame(new GameData(gameData.gameID(), gameData.whiteUsername(),
-                gameData.blackUsername(), gameData.gameName(), game));
+        saveGame(gameData, game);
         return new MoveResult(auth.username(), game, describeMove(auth.username(), move),
                 describeStatus(game, gameData));
+    }
+
+    public synchronized String resign(String authToken, Integer gameID)
+            throws ServiceException, DataAccessException {
+        AuthData auth = authenticate(authToken);
+        GameData gameData = findGame(gameID);
+        requirePlayer(auth.username(), gameData, "resign");
+        requireGameInProgress(gameData.game());
+        ChessGame game = gameData.game();
+        game.setGameOver(true);
+        saveGame(gameData, game);
+        return auth.username();
+    }
+
+    public synchronized String leave(String authToken, Integer gameID)
+            throws ServiceException, DataAccessException {
+        AuthData auth = authenticate(authToken);
+        GameData gameData = findGame(gameID);
+        if (isPlayer(auth.username(), gameData)) {
+            gameDAO.updateGame(new GameData(gameData.gameID(),
+                    withoutPlayer(gameData.whiteUsername(), auth.username()),
+                    withoutPlayer(gameData.blackUsername(), auth.username()),
+                    gameData.gameName(), gameData.game()));
+        }
+        return auth.username();
     }
 
     private AuthData authenticate(String authToken) throws ServiceException, DataAccessException {
@@ -67,19 +91,39 @@ public class GameplayService {
     }
 
     private void checkCanMove(String username, GameData gameData, ChessMove move) throws ServiceException {
-        ChessGame game = gameData.game();
         if (move == null) {
             throw new ServiceException("Error: no move was given", 400);
         }
+        requireGameInProgress(gameData.game());
+        requirePlayer(username, gameData, "make moves");
+        if (!username.equals(playerFor(gameData.game().getTeamTurn(), gameData))) {
+            throw new ServiceException("Error: it is not your turn", 403);
+        }
+    }
+
+    private void requireGameInProgress(ChessGame game) throws ServiceException {
         if (game.isGameOver()) {
             throw new ServiceException("Error: the game is over", 400);
         }
-        if (!username.equals(gameData.whiteUsername()) && !username.equals(gameData.blackUsername())) {
-            throw new ServiceException("Error: observers cannot make moves", 403);
+    }
+
+    private void requirePlayer(String username, GameData gameData, String action) throws ServiceException {
+        if (!isPlayer(username, gameData)) {
+            throw new ServiceException("Error: observers cannot " + action, 403);
         }
-        if (!username.equals(playerFor(game.getTeamTurn(), gameData))) {
-            throw new ServiceException("Error: it is not your turn", 403);
-        }
+    }
+
+    private boolean isPlayer(String username, GameData gameData) {
+        return username.equals(gameData.whiteUsername()) || username.equals(gameData.blackUsername());
+    }
+
+    private String withoutPlayer(String seatHolder, String leavingUsername) {
+        return leavingUsername.equals(seatHolder) ? null : seatHolder;
+    }
+
+    private void saveGame(GameData gameData, ChessGame game) throws DataAccessException {
+        gameDAO.updateGame(new GameData(gameData.gameID(), gameData.whiteUsername(),
+                gameData.blackUsername(), gameData.gameName(), game));
     }
 
     private void applyMove(ChessGame game, ChessMove move) throws ServiceException {
