@@ -1,29 +1,45 @@
 package ui;
 
-import chess.ChessBoard;
 import chess.ChessGame;
 import client.ResponseException;
 import client.ServerFacade;
+import client.ServerMessageObserver;
 import model.AuthData;
 import model.GameData;
+import websocket.messages.ErrorMessage;
+import websocket.messages.LoadGameMessage;
+import websocket.messages.NotificationMessage;
+import websocket.messages.ServerMessage;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Scanner;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static ui.EscapeSequences.*;
 
-public class Repl {
+public class Repl implements ServerMessageObserver {
+    private static final long GAME_LOAD_TIMEOUT_SECONDS = 5;
+    private static final String ERROR_PREFIX = "Error: ";
+
     private enum State {
         SIGNEDOUT,
         SIGNEDIN,
+        INGAME,
         QUIT
     }
 
     private final ServerFacade facade;
     private final BoardRenderer renderer = new BoardRenderer();
     private final Scanner scanner = new Scanner(System.in);
-    private State state = State.SIGNEDOUT;
+    private volatile State state = State.SIGNEDOUT;
+    private volatile boolean waitingForInput;
+    private volatile ChessGame currentGame;
+    private volatile ChessGame.TeamColor perspective;
+    private volatile boolean observing;
+    private volatile int currentGameID;
+    private volatile CountDownLatch gameLoaded = new CountDownLatch(1);
     private String authToken;
     private List<GameData> games = List.of();
 
@@ -46,20 +62,28 @@ public class Repl {
 
     private String readInput() {
         System.out.print("\n" + promptLabel() + " >>> ");
-        return scanner.hasNextLine() ? scanner.nextLine() : null;
+        waitingForInput = true;
+        String input = scanner.hasNextLine() ? scanner.nextLine() : null;
+        waitingForInput = false;
+        return input;
     }
 
     private String promptLabel() {
-        return state == State.SIGNEDIN ? "[LOGGED_IN]" : "[LOGGED_OUT]";
+        return switch (state) {
+            case SIGNEDIN -> "[LOGGED_IN]";
+            case INGAME -> "[IN_GAME]";
+            default -> "[LOGGED_OUT]";
+        };
     }
 
     private void evaluate(String input) {
         String[] words = input.trim().split("\\s+");
         try {
-            if (state == State.SIGNEDOUT) {
-                handleSignedOut(words);
-            } else {
-                handleSignedIn(words);
+            switch (state) {
+                case SIGNEDOUT -> handleSignedOut(words);
+                case SIGNEDIN -> handleSignedIn(words);
+                case INGAME -> handleInGame(words);
+                default -> printUnknownCommand();
             }
         } catch (RuntimeException ex) {
             System.out.println("Something went wrong. Please try again.");
@@ -179,7 +203,7 @@ public class Repl {
             GameData game = findGame(number);
             facade.joinGame(authToken, color, game.gameID());
             System.out.println("Joined \"" + game.gameName() + "\" as " + color.name().toLowerCase() + ".");
-            printBoard(color);
+            enterGame(game.gameID(), color, false);
         } catch (IllegalArgumentException | ResponseException ex) {
             System.out.println(ex.getMessage());
         }
@@ -193,7 +217,7 @@ public class Repl {
         try {
             GameData game = findGame(parseNumber(words[1]));
             System.out.println("Observing \"" + game.gameName() + "\".");
-            printBoard(ChessGame.TeamColor.WHITE);
+            enterGame(game.gameID(), ChessGame.TeamColor.WHITE, true);
         } catch (IllegalArgumentException | ResponseException ex) {
             System.out.println(ex.getMessage());
         }
@@ -225,10 +249,90 @@ public class Repl {
         return games.get(number - 1);
     }
 
-    private void printBoard(ChessGame.TeamColor perspective) {
-        ChessBoard board = new ChessBoard();
-        board.resetBoard();
-        System.out.print(renderer.render(board, perspective));
+    private void enterGame(int gameID, ChessGame.TeamColor side, boolean asObserver) throws ResponseException {
+        currentGameID = gameID;
+        perspective = side;
+        observing = asObserver;
+        currentGame = null;
+        gameLoaded = new CountDownLatch(1);
+        state = State.INGAME;
+        try {
+            facade.connectToGame(authToken, gameID, this);
+        } catch (ResponseException ex) {
+            state = State.SIGNEDIN;
+            throw ex;
+        }
+        awaitGame();
+    }
+
+    private void awaitGame() {
+        try {
+            gameLoaded.await(GAME_LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+        if (currentGame == null) {
+            state = State.SIGNEDIN;
+            System.out.println("Could not load the game. Please try again.");
+        }
+    }
+
+    private void handleInGame(String[] words) {
+        switch (words[0].toLowerCase()) {
+            case "help" -> printInGameHelp();
+            case "leave" -> leaveGame();
+            default -> printUnknownCommand();
+        }
+    }
+
+    private void leaveGame() {
+        try {
+            facade.leaveGame(authToken, currentGameID);
+            System.out.println("You left the game.");
+        } catch (ResponseException ex) {
+            System.out.println(ex.getMessage());
+        }
+        currentGame = null;
+        state = State.SIGNEDIN;
+    }
+
+    @Override
+    public void notify(ServerMessage message) {
+        if (state != State.INGAME) {
+            return;
+        }
+        switch (message.getServerMessageType()) {
+            case LOAD_GAME -> showGame((LoadGameMessage) message);
+            case NOTIFICATION -> showAlert(SET_TEXT_COLOR_YELLOW, ((NotificationMessage) message).getMessage());
+            case ERROR -> showError(((ErrorMessage) message).getErrorMessage());
+        }
+        reprompt();
+    }
+
+    private void showGame(LoadGameMessage message) {
+        currentGame = message.getGame();
+        System.out.print("\n" + renderer.render(currentGame.getBoard(), perspective));
+        gameLoaded.countDown();
+    }
+
+    private void showError(String serverText) {
+        showAlert(SET_TEXT_COLOR_RED, friendlyError(serverText));
+        gameLoaded.countDown();
+    }
+
+    private void showAlert(String color, String text) {
+        System.out.println("\n" + color + text + RESET_TEXT_COLOR);
+    }
+
+    private String friendlyError(String serverText) {
+        String text = serverText.startsWith(ERROR_PREFIX) ? serverText.substring(ERROR_PREFIX.length()) : serverText;
+        return text.isEmpty() ? text : Character.toUpperCase(text.charAt(0)) + text.substring(1) + ".";
+    }
+
+    private void reprompt() {
+        if (waitingForInput) {
+            System.out.print("\n" + promptLabel() + " >>> ");
+        }
     }
 
     private void logout() {
@@ -246,6 +350,19 @@ public class Repl {
         printCommand("register <USERNAME> <PASSWORD> <EMAIL>", "create an account");
         printCommand("login <USERNAME> <PASSWORD>", "sign in and play");
         printCommand("quit", "exit the program");
+        printCommand("help", "show this list");
+    }
+
+    private void printInGameHelp() {
+        printCommand("redraw", "show the board again");
+        if (!observing) {
+            printCommand("move <FROM> <TO> [PROMOTION]", "make a move, like: move e2 e4");
+        }
+        printCommand("highlight <SQUARE>", "show where a piece can move, like: highlight e2");
+        if (!observing) {
+            printCommand("resign", "give up the game");
+        }
+        printCommand("leave", "leave the game");
         printCommand("help", "show this list");
     }
 

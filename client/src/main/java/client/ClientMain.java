@@ -14,6 +14,7 @@ public class ClientMain {
             return;
         }
         new Repl(new ServerFacade(port)).run();
+        System.exit(0);
     }
 
     private static int parsePort(String[] args) {
