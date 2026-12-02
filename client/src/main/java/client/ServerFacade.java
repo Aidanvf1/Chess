@@ -1,12 +1,17 @@
 package client;
 
 import chess.ChessGame;
+import chess.ChessMove;
 import com.google.gson.Gson;
+import jakarta.websocket.DeploymentException;
 import model.AuthData;
 import model.GameData;
+import websocket.commands.MakeMoveCommand;
+import websocket.commands.UserGameCommand;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -21,9 +26,12 @@ public class ServerFacade {
 
     private final HttpClient httpClient = HttpClient.newHttpClient();
     private final Gson gson = new Gson();
+    private final int port;
     private final String serverUrl;
+    private WebsocketCommunicator communicator;
 
     public ServerFacade(int port) {
+        this.port = port;
         serverUrl = "http://localhost:" + port;
     }
 
@@ -58,6 +66,52 @@ public class ServerFacade {
     public void joinGame(String authToken, ChessGame.TeamColor playerColor, int gameID) throws ResponseException {
         Map<String, Object> body = Map.of("playerColor", playerColor, "gameID", gameID);
         sendRequest("PUT", "/game", body, authToken, null);
+    }
+
+    public void connectToGame(String authToken, int gameID, ServerMessageObserver observer)
+            throws ResponseException {
+        closeConnection();
+        try {
+            communicator = new WebsocketCommunicator(port, observer);
+        } catch (IOException | DeploymentException | URISyntaxException ex) {
+            throw new ResponseException("Could not reach the server. Is it running?");
+        }
+        sendCommand(new UserGameCommand(UserGameCommand.CommandType.CONNECT, authToken, gameID));
+    }
+
+    public void makeMove(String authToken, int gameID, ChessMove move) throws ResponseException {
+        sendCommand(new MakeMoveCommand(authToken, gameID, move));
+    }
+
+    public void resign(String authToken, int gameID) throws ResponseException {
+        sendCommand(new UserGameCommand(UserGameCommand.CommandType.RESIGN, authToken, gameID));
+    }
+
+    public void leaveGame(String authToken, int gameID) throws ResponseException {
+        sendCommand(new UserGameCommand(UserGameCommand.CommandType.LEAVE, authToken, gameID));
+        closeConnection();
+    }
+
+    private void sendCommand(UserGameCommand command) throws ResponseException {
+        if (communicator == null) {
+            throw new ResponseException("You are not connected to a game.");
+        }
+        try {
+            communicator.send(command);
+        } catch (IOException ex) {
+            throw new ResponseException("Could not reach the server. Is it running?");
+        }
+    }
+
+    private void closeConnection() {
+        if (communicator != null) {
+            try {
+                communicator.close();
+            } catch (IOException ex) {
+                System.err.println("The connection did not close cleanly.");
+            }
+            communicator = null;
+        }
     }
 
     private <T> T sendRequest(String method, String path, Object body, String authToken,
