@@ -1,6 +1,9 @@
 package ui;
 
 import chess.ChessGame;
+import chess.ChessMove;
+import chess.ChessPiece;
+import chess.ChessPosition;
 import client.ResponseException;
 import client.ServerFacade;
 import client.ServerMessageObserver;
@@ -20,7 +23,7 @@ import java.util.concurrent.TimeUnit;
 import static ui.EscapeSequences.*;
 
 public class Repl implements ServerMessageObserver {
-    private static final long GAME_LOAD_TIMEOUT_SECONDS = 5;
+    private static final long REPLY_TIMEOUT_SECONDS = 5;
     private static final String ERROR_PREFIX = "Error: ";
 
     private enum State {
@@ -39,7 +42,7 @@ public class Repl implements ServerMessageObserver {
     private volatile ChessGame.TeamColor perspective;
     private volatile boolean observing;
     private volatile int currentGameID;
-    private volatile CountDownLatch gameLoaded = new CountDownLatch(1);
+    private volatile CountDownLatch serverReply = new CountDownLatch(1);
     private String authToken;
     private List<GameData> games = List.of();
 
@@ -254,7 +257,7 @@ public class Repl implements ServerMessageObserver {
         perspective = side;
         observing = asObserver;
         currentGame = null;
-        gameLoaded = new CountDownLatch(1);
+        expectReply();
         state = State.INGAME;
         try {
             facade.connectToGame(authToken, gameID, this);
@@ -265,12 +268,20 @@ public class Repl implements ServerMessageObserver {
         awaitGame();
     }
 
-    private void awaitGame() {
+    private void expectReply() {
+        serverReply = new CountDownLatch(1);
+    }
+
+    private void awaitReply() {
         try {
-            gameLoaded.await(GAME_LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            serverReply.await(REPLY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    private void awaitGame() {
+        awaitReply();
         if (currentGame == null) {
             state = State.SIGNEDIN;
             System.out.println("Could not load the game. Please try again.");
@@ -280,9 +291,63 @@ public class Repl implements ServerMessageObserver {
     private void handleInGame(String[] words) {
         switch (words[0].toLowerCase()) {
             case "help" -> printInGameHelp();
+            case "redraw" -> drawBoard();
+            case "move" -> makeMove(words);
+            case "resign" -> resign();
             case "leave" -> leaveGame();
             default -> printUnknownCommand();
         }
+    }
+
+    private void makeMove(String[] words) {
+        try {
+            facade.makeMove(authToken, currentGameID, parseMove(words));
+        } catch (IllegalArgumentException ex) {
+            System.out.println("Usage: move <FROM> <TO> [PROMOTION], like: move e2 e4");
+        } catch (ResponseException ex) {
+            System.out.println(ex.getMessage());
+        }
+    }
+
+    private void resign() {
+        if (observing) {
+            System.out.println("Observers can't give up.");
+            return;
+        }
+        if (!confirm("Are you sure you want to give up? Type yes to give up, or anything else to keep playing: ")) {
+            System.out.println("Okay, the game goes on.");
+            return;
+        }
+        try {
+            expectReply();
+            facade.resign(authToken, currentGameID);
+            awaitReply();
+        } catch (ResponseException ex) {
+            System.out.println(ex.getMessage());
+        }
+    }
+
+    private boolean confirm(String question) {
+        System.out.print("\n" + question);
+        String answer = scanner.hasNextLine() ? scanner.nextLine().trim() : "";
+        return answer.equalsIgnoreCase("yes") || answer.equalsIgnoreCase("y");
+    }
+
+    private ChessMove parseMove(String[] words) {
+        if (words.length < 3 || words.length > 4) {
+            throw new IllegalArgumentException();
+        }
+        ChessPosition start = parseSquare(words[1]);
+        ChessPosition end = parseSquare(words[2]);
+        ChessPiece.PieceType promotion = words.length == 4 ? ChessPiece.PieceType.valueOf(words[3].toUpperCase()) : null;
+        return new ChessMove(start, end, promotion);
+    }
+
+    private ChessPosition parseSquare(String text) {
+        if (!text.matches("[a-h][1-8]")) {
+            throw new IllegalArgumentException();
+        }
+        return new ChessPosition(text.charAt(1) - '0', text.charAt(0) - 'a' + 1);
     }
 
     private void leaveGame() {
@@ -304,20 +369,19 @@ public class Repl implements ServerMessageObserver {
         switch (message.getServerMessageType()) {
             case LOAD_GAME -> showGame((LoadGameMessage) message);
             case NOTIFICATION -> showAlert(SET_TEXT_COLOR_YELLOW, ((NotificationMessage) message).getMessage());
-            case ERROR -> showError(((ErrorMessage) message).getErrorMessage());
+            case ERROR -> showAlert(SET_TEXT_COLOR_RED, friendlyError(((ErrorMessage) message).getErrorMessage()));
         }
         reprompt();
+        serverReply.countDown();
     }
 
     private void showGame(LoadGameMessage message) {
         currentGame = message.getGame();
-        System.out.print("\n" + renderer.render(currentGame.getBoard(), perspective));
-        gameLoaded.countDown();
+        drawBoard();
     }
 
-    private void showError(String serverText) {
-        showAlert(SET_TEXT_COLOR_RED, friendlyError(serverText));
-        gameLoaded.countDown();
+    private void drawBoard() {
+        System.out.print("\n" + renderer.render(currentGame.getBoard(), perspective));
     }
 
     private void showAlert(String color, String text) {
