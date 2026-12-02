@@ -14,7 +14,9 @@ import websocket.messages.LoadGameMessage;
 import websocket.messages.NotificationMessage;
 import websocket.messages.ServerMessage;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Scanner;
 import java.util.concurrent.CountDownLatch;
@@ -293,6 +295,7 @@ public class Repl implements ServerMessageObserver {
             case "help" -> printInGameHelp();
             case "redraw" -> drawBoard();
             case "move" -> makeMove(words);
+            case "highlight" -> highlight(words);
             case "resign" -> resign();
             case "leave" -> leaveGame();
             default -> printUnknownCommand();
@@ -311,10 +314,10 @@ public class Repl implements ServerMessageObserver {
 
     private void resign() {
         if (observing) {
-            System.out.println("Observers can't give up.");
+            System.out.println("Observers can't resign.");
             return;
         }
-        if (!confirm("Are you sure you want to give up? Type yes to give up, or anything else to keep playing: ")) {
+        if (!confirm("Are you sure you want to resign? Type yes to resign, or anything else to keep playing: ")) {
             System.out.println("Okay, the game goes on.");
             return;
         }
@@ -382,6 +385,25 @@ public class Repl implements ServerMessageObserver {
 
     private void drawBoard() {
         System.out.print("\n" + renderer.render(currentGame.getBoard(), perspective));
+    }
+
+    private void highlight(String[] words) {
+        if (words.length != 2 || !words[1].matches("[a-h][1-8]")) {
+            System.out.println("Usage: highlight <SQUARE>, like: highlight e2");
+            return;
+        }
+        ChessPosition square = parseSquare(words[1]);
+        Collection<ChessMove> moves = currentGame.validMoves(square);
+        if (moves == null) {
+            System.out.println("There is no piece on " + words[1] + ".");
+            return;
+        }
+        List<ChessPosition> squares = new ArrayList<>();
+        squares.add(square);
+        for (ChessMove move : moves) {
+            squares.add(move.getEndPosition());
+        }
+        System.out.print("\n" + renderer.render(currentGame.getBoard(), perspective, squares));
     }
 
     private void showAlert(String color, String text) {

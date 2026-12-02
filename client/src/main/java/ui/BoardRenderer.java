@@ -5,6 +5,9 @@ import chess.ChessGame;
 import chess.ChessPiece;
 import chess.ChessPosition;
 
+import java.util.Collection;
+import java.util.List;
+
 import static ui.EscapeSequences.*;
 
 public class BoardRenderer {
@@ -15,11 +18,15 @@ public class BoardRenderer {
     private static final String RESET_STYLE = RESET_BG_COLOR + RESET_TEXT_COLOR;
 
     public String render(ChessBoard board, ChessGame.TeamColor perspective) {
+        return render(board, perspective, List.of());
+    }
+
+    public String render(ChessBoard board, ChessGame.TeamColor perspective, Collection<ChessPosition> highlights) {
         boolean fromBlackSide = perspective == ChessGame.TeamColor.BLACK;
         StringBuilder output = new StringBuilder();
         appendColumnLabels(output, fromBlackSide);
         for (int line = 0; line < BOARD_SIZE; line++) {
-            appendRow(output, board, displayedRow(line, fromBlackSide), fromBlackSide);
+            appendRow(output, board, displayedRow(line, fromBlackSide), fromBlackSide, highlights);
         }
         appendColumnLabels(output, fromBlackSide);
         return output.toString();
@@ -35,10 +42,11 @@ public class BoardRenderer {
         output.append(RESET_STYLE).append("\n");
     }
 
-    private void appendRow(StringBuilder output, ChessBoard board, int row, boolean fromBlackSide) {
+    private void appendRow(StringBuilder output, ChessBoard board, int row, boolean fromBlackSide,
+                           Collection<ChessPosition> highlights) {
         appendBorderCell(output, String.valueOf(row));
         for (int position = 0; position < BOARD_SIZE; position++) {
-            appendSquare(output, board, row, displayedColumn(position, fromBlackSide));
+            appendSquare(output, board, row, displayedColumn(position, fromBlackSide), highlights);
         }
         appendBorderCell(output, String.valueOf(row));
         output.append(RESET_STYLE).append("\n");
@@ -56,14 +64,23 @@ public class BoardRenderer {
         output.append(BORDER_STYLE).append(" ").append(label).append(EM_SPACE);
     }
 
-    private void appendSquare(StringBuilder output, ChessBoard board, int row, int column) {
-        ChessPiece piece = board.getPiece(new ChessPosition(row, column));
-        output.append(isLightSquare(row, column) ? SET_BG_COLOR_LIGHT_GREY : SET_BG_COLOR_DARK_GREY);
+    private void appendSquare(StringBuilder output, ChessBoard board, int row, int column,
+                              Collection<ChessPosition> highlights) {
+        ChessPosition square = new ChessPosition(row, column);
+        ChessPiece piece = board.getPiece(square);
+        output.append(backgroundColor(square, highlights));
         if (piece == null) {
             output.append(EMPTY);
         } else {
             output.append(textColor(piece)).append(symbol(piece));
         }
+    }
+
+    private String backgroundColor(ChessPosition square, Collection<ChessPosition> highlights) {
+        if (highlights.contains(square)) {
+            return SET_BG_COLOR_GREEN;
+        }
+        return isLightSquare(square.getRow(), square.getColumn()) ? SET_BG_COLOR_LIGHT_GREY : SET_BG_COLOR_DARK_GREY;
     }
 
     private String textColor(ChessPiece piece) {
