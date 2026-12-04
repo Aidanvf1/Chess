@@ -149,7 +149,9 @@ public class GameplayService {
         ChessGame.TeamColor nextTeam = game.getTeamTurn();
         String player = playerFor(nextTeam, gameData);
         if (game.isInCheckmate(nextTeam)) {
-            return player + " is in checkmate";
+            ChessGame.TeamColor winner = nextTeam == ChessGame.TeamColor.WHITE
+                    ? ChessGame.TeamColor.BLACK : ChessGame.TeamColor.WHITE;
+            return "The game is over. " + playerFor(winner, gameData) + " won.";
         }
         if (game.isInStalemate(nextTeam)) {
             return player + " is in stalemate";

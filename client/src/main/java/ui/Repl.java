@@ -304,12 +304,26 @@ public class Repl implements ServerMessageObserver {
 
     private void makeMove(String[] words) {
         try {
-            facade.makeMove(authToken, currentGameID, parseMove(words));
+            ChessMove move = parseMove(words);
+            if (needsPromotion(move)) {
+                System.out.println("That move is not allowed. You gotta ask for a piece to replace the pawn.");
+                return;
+            }
+            facade.makeMove(authToken, currentGameID, move);
         } catch (IllegalArgumentException ex) {
             System.out.println("Usage: move <FROM> <TO> [PROMOTION], like: move e2 e4");
         } catch (ResponseException ex) {
             System.out.println(ex.getMessage());
         }
+    }
+
+    private boolean needsPromotion(ChessMove move) {
+        ChessPiece piece = currentGame.getBoard().getPiece(move.getStartPosition());
+        if (piece == null || piece.getPieceType() != ChessPiece.PieceType.PAWN || move.getPromotionPiece() != null) {
+            return false;
+        }
+        int lastRow = piece.getTeamColor() == ChessGame.TeamColor.WHITE ? 8 : 1;
+        return move.getEndPosition().getRow() == lastRow;
     }
 
     private void resign() {
