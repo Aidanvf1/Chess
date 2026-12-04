@@ -17,7 +17,7 @@ import service.ClearService;
 import service.GameService;
 import service.ServiceException;
 import service.UserService;
-import service.GameplayService;
+import service.gameplay.GameplayService;
 
 import java.util.Map;
 

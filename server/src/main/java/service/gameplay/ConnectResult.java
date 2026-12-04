@@ -1,4 +1,4 @@
-package service;
+package service.gameplay;
 
 import chess.ChessGame;
 

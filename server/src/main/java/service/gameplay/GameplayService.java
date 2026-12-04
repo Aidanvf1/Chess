@@ -1,7 +1,8 @@
-package service;
+package service.gameplay;
 
 import chess.ChessGame;
 import chess.ChessMove;
+import chess.ChessPiece;
 import chess.ChessPosition;
 import chess.InvalidMoveException;
 import dataaccess.AuthDAO;
@@ -9,6 +10,10 @@ import dataaccess.DataAccessException;
 import dataaccess.GameDAO;
 import model.AuthData;
 import model.GameData;
+import service.ServiceException;
+import service.UnauthorizedException;
+
+import java.util.Collection;
 
 public class GameplayService {
     private final AuthDAO authDAO;
@@ -130,8 +135,52 @@ public class GameplayService {
         try {
             game.makeMove(move);
         } catch (InvalidMoveException ex) {
-            throw new ServiceException("Error: that move is not allowed", 400);
+            throw new ServiceException("Error: " + explainIllegalMove(game, move), 400);
         }
+    }
+
+    private String explainIllegalMove(ChessGame game, ChessMove move) {
+        ChessPosition start = move.getStartPosition();
+        ChessPosition end = move.getEndPosition();
+        ChessPiece piece = game.getBoard().getPiece(start);
+        if (piece == null) {
+            return "there is no piece on " + square(start);
+        }
+        if (piece.getTeamColor() != game.getTeamTurn()) {
+            return "that piece is not yours";
+        }
+        ChessPiece target = game.getBoard().getPiece(end);
+        if (target != null && target.getTeamColor() == piece.getTeamColor()) {
+            return "you already have a piece on " + square(end);
+        }
+        ChessMove reachable = findMoveTo(piece.pieceMoves(game.getBoard(), start), end);
+        if (reachable == null) {
+            return "a " + piece.getPieceType().name().toLowerCase() + " can't move like that";
+        }
+        if (reachable.getPromotionPiece() == null && move.getPromotionPiece() != null) {
+            return "that move does not promote a pawn";
+        }
+        if (reachable.getPromotionPiece() != null) {
+            if (move.getPromotionPiece() == null) {
+                return "you must choose a piece to promote to";
+            }
+            if (move.getPromotionPiece() == ChessPiece.PieceType.KING
+                    || move.getPromotionPiece() == ChessPiece.PieceType.PAWN) {
+                return "a pawn can only become a queen, rook, bishop, or knight";
+            }
+        }
+        return game.isInCheck(piece.getTeamColor())
+                ? "you are in check and that move does not get your king out of it"
+                : "that move would leave your king in check";
+    }
+
+    private ChessMove findMoveTo(Collection<ChessMove> moves, ChessPosition end) {
+        for (ChessMove candidate : moves) {
+            if (candidate.getEndPosition().equals(end)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     private void endGameIfFinished(ChessGame game) {
@@ -149,9 +198,7 @@ public class GameplayService {
         ChessGame.TeamColor nextTeam = game.getTeamTurn();
         String player = playerFor(nextTeam, gameData);
         if (game.isInCheckmate(nextTeam)) {
-            ChessGame.TeamColor winner = nextTeam == ChessGame.TeamColor.WHITE
-                    ? ChessGame.TeamColor.BLACK : ChessGame.TeamColor.WHITE;
-            return "The game is over. " + playerFor(winner, gameData) + " won.";
+            return player + " is in checkmate";
         }
         if (game.isInStalemate(nextTeam)) {
             return player + " is in stalemate";
